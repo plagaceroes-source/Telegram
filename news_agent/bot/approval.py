@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, ForceReply, LinkPreviewOptions, Message
 from sqlalchemy import select
 
 from news_agent.bot import commands as admin_commands
-from news_agent.bot import force_sub, menu
+from news_agent.bot import antiboost, force_sub, menu, moderation, moderation_panel
 from news_agent.bot.publish import publish_draft, reject_draft
 from news_agent.bot.session import build_bot
 from news_agent.config import settings
@@ -282,7 +282,10 @@ async def on_edit_text(message: Message) -> None:
 
 def create_dispatcher() -> Dispatcher:
     dp = Dispatcher()
+    moderation.register(dp)
     dp.include_router(menu.router)
+    dp.include_router(moderation_panel.router)
+    dp.include_router(antiboost.router)
     dp.include_router(router)
     dp.include_router(admin_commands.router)
     dp.include_router(force_sub.router)
@@ -302,9 +305,15 @@ async def run_forever() -> None:
     reports_scheduler = start_reports_scheduler(bot)
 
     polling_task = asyncio.create_task(poll_pending_drafts(bot))
+    background = [
+        asyncio.create_task(antiboost.run_boost_monitor(bot)),
+        asyncio.create_task(moderation.cleanup_loop()),
+    ]
     try:
         await dp.start_polling(bot)
     finally:
         polling_task.cancel()
+        for task in background:
+            task.cancel()
         if reports_scheduler is not None:
             reports_scheduler.shutdown(wait=False)

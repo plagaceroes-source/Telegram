@@ -481,3 +481,64 @@ class JoinProfile(Base):
     has_username: Mapped[bool] = mapped_column(default=False)
     is_premium: Mapped[bool] = mapped_column(default=False)
     language_code: Mapped[str] = mapped_column(String(16), default="")
+
+
+# --- модерация чатов (news_agent/bot/moderation.py) ------------------------
+
+class ModerationChat(Base):
+    """Настройки модерации одного чата: группы/комментариев (kind=group) или целевого канала
+    (kind=channel — для него работает только антинакрутка). Все фильтры группы по умолчанию выключены:
+    бот ничего не удаляет, пока их не включили."""
+
+    __tablename__ = "moderation_chats"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tg_chat_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    title: Mapped[str] = mapped_column(String(255), default="")
+    kind: Mapped[str] = mapped_column(String(8), default="group")  # group / channel
+
+    antispam: Mapped[bool] = mapped_column(default=False)
+    antiflood: Mapped[bool] = mapped_column(default=False)
+    stopwords: Mapped[bool] = mapped_column(default=False)
+    block_channels: Mapped[bool] = mapped_column(default=False)  # True: сообщения «от имени каналов» запрещены
+    block_links: Mapped[bool] = mapped_column(default=False)  # True: ссылки от пользователей запрещены
+    antiboost: Mapped[bool] = mapped_column(default=False)  # только для kind=channel
+
+    flood_limit: Mapped[int] = mapped_column(default=5)  # сообщений…
+    flood_window: Mapped[int] = mapped_column(default=10)  # …за столько секунд
+    mute_minutes: Mapped[int] = mapped_column(default=10)
+    link_whitelist: Mapped[str] = mapped_column(String(1000), default="")  # разрешённые домены/ссылки через запятую
+    boost_threshold: Mapped[int] = mapped_column(default=20)  # вступлений за окно, после которого шлём оповещение
+    boost_window: Mapped[int] = mapped_column(default=10)  # минут
+
+    created_at: Mapped[dt.datetime] = mapped_column(**_TZ_NOW)
+
+
+class ModerationStopWord(Base):
+    """Стоп-слово или фраза. tg_chat_id = 0 — действует во всех чатах под модерацией."""
+
+    __tablename__ = "moderation_stop_words"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tg_chat_id: Mapped[int] = mapped_column(BigInteger, default=0)
+    word: Mapped[str] = mapped_column(String(128))
+
+    __table_args__ = (UniqueConstraint("tg_chat_id", "word", name="uq_moderation_stop_words_chat_word"),)
+
+
+class ModerationEvent(Base):
+    """Что и почему удалил модератор — для статистики и разбора спорных случаев."""
+
+    __tablename__ = "moderation_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tg_chat_id: Mapped[int] = mapped_column(BigInteger)
+    tg_user_id: Mapped[int] = mapped_column(BigInteger, default=0)
+    user_label: Mapped[str] = mapped_column(String(128), default="")
+    reason: Mapped[str] = mapped_column(String(16))  # spam / flood / stopword / channel / links
+    detail: Mapped[str] = mapped_column(String(200), default="")
+    snippet: Mapped[str] = mapped_column(String(200), default="")
+    action: Mapped[str] = mapped_column(String(16), default="delete")  # delete / mute
+    created_at: Mapped[dt.datetime] = mapped_column(**_TZ_NOW)
+
+    __table_args__ = (Index("ix_moderation_events_chat_time", "tg_chat_id", "created_at"),)

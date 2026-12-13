@@ -2,6 +2,7 @@
 const q = new URLSearchParams(location.search);
 if (q.get('token')) { sessionStorage.tok = q.get('token'); history.replaceState(null, '', '/'); }
 const TOK = sessionStorage.tok || '';
+if (!TOK) document.getElementById('logout').hidden = false;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let filter = 'all', busy = false;
@@ -62,7 +63,7 @@ async function loadRows() {
 }
 
 function openWS() {
-  const ws = new WebSocket(`ws://${location.host}/ws?token=${encodeURIComponent(TOK)}`);
+  const ws = new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws?token=${encodeURIComponent(TOK)}`);
   let last = 0;
   ws.onmessage = e => {
     const m = JSON.parse(e.data);

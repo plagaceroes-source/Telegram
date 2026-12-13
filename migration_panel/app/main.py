@@ -6,13 +6,15 @@ import json
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi import Form
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from telethon import errors
 
 from . import db
-from .config import ALLOWED_HOSTS, API_TOKEN
+from . import auth as authmod
+from .config import ALLOWED_HOSTS, API_TOKEN, PUBLIC_MODE
 from .tg import TelegramManager
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -35,11 +37,25 @@ async def broadcast(msg: dict):
 mgr = TelegramManager(broadcast)
 
 
+PUBLIC_PATHS = {"/login", "/static/manifest.json"}
+
+
+def _authed(request) -> bool:
+    if PUBLIC_MODE:
+        return authmod.verify(request.cookies.get(authmod.COOKIE))
+    return request.headers.get("x-token") == API_TOKEN
+
+
 @app.middleware("http")
-async def host_guard(request: Request, call_next):
-    # защита от DNS-rebinding: принимаем только localhost
-    if request.headers.get("host", "") not in ALLOWED_HOSTS:
-        return JSONResponse({"detail": "forbidden host"}, status_code=403)
+async def guard(request: Request, call_next):
+    path = request.url.path
+    if not PUBLIC_MODE and request.headers.get("host", "") not in ALLOWED_HOSTS:
+        return JSONResponse({"detail": "forbidden host"}, status_code=403)  # DNS-rebinding
+    if PUBLIC_MODE and path not in PUBLIC_PATHS and not path.startswith("/static/") \
+            and not authmod.verify(request.cookies.get(authmod.COOKIE)):
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+        return RedirectResponse("/login")
     resp = await call_next(request)
     resp.headers["Cache-Control"] = "no-store"
     resp.headers["X-Frame-Options"] = "DENY"
@@ -47,8 +63,45 @@ async def host_guard(request: Request, call_next):
 
 
 def auth(request: Request):
-    if request.headers.get("x-token") != API_TOKEN:
-        raise HTTPException(401, "bad token")
+    if not _authed(request):
+        raise HTTPException(401, "unauthorized")
+
+
+LOGIN_HTML = """<!DOCTYPE html><html lang=ru><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>Вход</title>
+<link rel=manifest href=/static/manifest.json><meta name=theme-color content=#000000>
+<link rel=apple-touch-icon href=/static/apple-touch-icon.png>
+<meta name=apple-mobile-web-app-capable content=yes><link rel=stylesheet href=/static/style.css></head>
+<body><main style="max-width:360px;margin-top:20vh"><form class=panel method=post action=/login>
+<h2>Migration Panel</h2>%s<input type=password name=password placeholder=Пароль autofocus
+style="width:100%%;margin-bottom:10px"><button style="width:100%%">Войти</button></form></main></body></html>"""
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page():
+    return LOGIN_HTML % ""
+
+
+@app.post("/login")
+async def login(request: Request, password: str = Form("")):
+    ip = authmod.client_ip(request)
+    if authmod.locked(ip):
+        return HTMLResponse(LOGIN_HTML % '<p class=muted>Слишком много попыток, подождите 15 минут</p>', 429)
+    if not authmod.check_password(password):
+        authmod.fail(ip)
+        return HTMLResponse(LOGIN_HTML % '<p class=muted style="color:#dc2626">Неверный пароль</p>', 401)
+    r = RedirectResponse("/", status_code=303)
+    https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    r.set_cookie(authmod.COOKIE, authmod.make_token(), max_age=authmod.TTL, httponly=True,
+                 secure=https, samesite="strict")
+    return r
+
+
+@app.post("/logout")
+async def web_logout():
+    r = RedirectResponse("/login", status_code=303)
+    r.delete_cookie(authmod.COOKIE)
+    return r
 
 
 def err(e: Exception) -> HTTPException:
@@ -210,7 +263,9 @@ async def export_csv(status: str = "all"):
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
-    if ws.query_params.get("token") != API_TOKEN or ws.headers.get("host", "") not in ALLOWED_HOSTS:
+    ok = authmod.verify(ws.cookies.get(authmod.COOKIE)) if PUBLIC_MODE else (
+        ws.query_params.get("token") == API_TOKEN and ws.headers.get("host", "") in ALLOWED_HOSTS)
+    if not ok:
         await ws.close(code=4401)
         return
     await ws.accept()

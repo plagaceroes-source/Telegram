@@ -53,3 +53,22 @@ app/config.py  пути, токен      app/db.py   SQLite
 app/tg.py      Telethon         app/main.py FastAPI + WebSocket
 static/        интерфейс        run.py, start.command
 ```
+
+## Railway: админка в браузере и приложение на телефон
+
+Если задана переменная `PANEL_PASSWORD`, панель переходит в облачный режим: слушает `0.0.0.0:$PORT`,
+вход по паролю (подписанная cookie на 30 дней, 5 попыток / 15 мин), HTTPS даёт Railway.
+Без неё работает как локальная (127.0.0.1 + токен).
+
+1. Railway → **New Project → Deploy from GitHub repo** → этот репозиторий.
+2. Settings → **Root Directory**: `migration_panel` (подхватится `railway.json`, старт `python run.py`).
+3. **Volume** с mount path `/data` — иначе при каждом редеплое пропадут сессия Telegram и база.
+4. Variables:
+   - `PANEL_PASSWORD` — длинный уникальный пароль (смена разлогинивает все устройства);
+   - `TGMIG_DATA=/data`.
+5. Settings → Networking → **Generate Domain**.
+6. Откройте адрес, войдите, затем «Connect Telegram»: `api_id` / `api_hash`, телефон, код из Telegram.
+7. Телефон: Safari → Поделиться → «На экран Домой» / Chrome → «Установить приложение» (PWA со своей иконкой).
+
+⚠️ В облаке панель доступна из интернета и хранит живую сессию вашего Telegram-аккаунта на Volume.
+Используйте сильный пароль и не делитесь доменом. Не запускайте больше одного экземпляра сервиса.

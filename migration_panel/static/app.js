@@ -38,6 +38,12 @@ function render(s) {
   $('account').textContent = c.account ? `Аккаунт: ${c.account.name}${c.account.username ? ' @'+c.account.username : ''}` : '';
   busy = s.state !== 'idle';
   $('btn-analysis').disabled = busy || !c.authorized;
+  $('btn-dry').disabled = busy || !c.authorized;
+  $('btn-migrate').disabled = busy || !c.authorized;
+  if (s.settings && document.activeElement.tagName !== 'INPUT') {
+    $('set-limit').value = s.settings.daily_limit; $('set-dmin').value = s.settings.delay_min; $('set-dmax').value = s.settings.delay_max;
+  }
+  $('today').textContent = s.settings ? `Добавлено сегодня (UTC): ${s.added_today} из ${s.settings.daily_limit}` : '';
   const p = s.progress, pb = $('progress-box');
   pb.hidden = !busy;
   if (busy) {
@@ -90,6 +96,12 @@ act('btn-check', async () => {
 act('btn-analysis', async () => {
   if (!confirm('Запустить анализ участников? Только чтение, участники не добавляются.')) return;
   await api('analysis/start', {confirm: true});
+});
+act('btn-dry', async () => { await api('dry_run', {}); });
+act('btn-migrate', async () => {
+  const lim = +$('set-limit').value, dmin = +$('set-dmin').value, dmax = +$('set-dmax').value;
+  if (!confirm(`Запустить ПРЯМОЕ ДОБАВЛЕНИЕ участников в целевую группу?\n\nЛимит: ${lim} в сутки, пауза ${dmin}–${dmax} с.\nПроцесс остановится при FloodWait/PeerFlood или по кнопке Stop.`)) return;
+  await api('migration/start', {confirm: true, daily_limit: lim, delay_min: dmin, delay_max: dmax});
 });
 act('btn-stop', async () => { await api('stop', {}); log('Остановка запрошена'); });
 $('tabs').addEventListener('click', e => {

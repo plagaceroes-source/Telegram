@@ -217,11 +217,34 @@ async def stop():
     return {"stopping": True}
 
 
-# Этап 2 (не реализован намеренно): Dry Run и Start Migration.
+class MigrationIn(BaseModel):
+    confirm: bool = False
+    daily_limit: int = 50
+    delay_min: int = 30
+    delay_max: int = 60
+
+
 @app.post("/api/dry_run", dependencies=[Depends(auth)])
+async def dry_run():
+    """Диагностика без записи в Telegram."""
+    try:
+        mgr.start_task("dry_run", mgr.dry_run)
+    except Exception as e:  # noqa: BLE001
+        raise err(e)
+    return {"started": True}
+
+
 @app.post("/api/migration/start", dependencies=[Depends(auth)])
-async def not_yet():
-    raise HTTPException(501, "Будет реализовано на втором этапе после проверки ограничений и прав")
+async def migration_start(body: MigrationIn):
+    if not body.confirm:
+        raise HTTPException(400, "Требуется ручное подтверждение")
+    try:
+        mgr.save_settings(body.daily_limit, body.delay_min, body.delay_max)
+        mgr.start_task("migration", mgr.migration)
+    except Exception as e:  # noqa: BLE001
+        raise err(e)
+    await mgr.push_state()
+    return {"started": True}
 
 
 @app.get("/api/members", dependencies=[Depends(auth)])

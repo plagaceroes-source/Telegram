@@ -61,11 +61,17 @@
     <h2>3. Управление</h2>
     <div class="actions">
       <button id="btn-analysis">Start Analysis</button>
-      <button id="btn-dry" disabled title="Этап 2">Dry Run</button>
-      <button id="btn-migrate" disabled title="Этап 2">Start Migration</button>
+      <button id="btn-dry" class="ghost">Dry Run</button>
+      <button id="btn-migrate">Start Migration</button>
       <button id="btn-stop" class="danger">Stop</button>
     </div>
-    <p class="muted">Dry Run и Start Migration включатся на втором этапе — после проверки ограничений и прав.</p>
+    <div class="grid" style="margin-top:12px">
+      <label class="muted">Лимит в сутки (макс. 400)<input id="set-limit" type="number" min="1" max="400"></label>
+      <label class="muted">Пауза от, с (мин. 15)<input id="set-dmin" type="number" min="15"></label>
+      <label class="muted">Пауза до, с<input id="set-dmax" type="number" min="15"></label>
+    </div>
+    <p class="muted" id="today"></p>
+    <p class="muted">Рекомендуется начинать с 30–50 в сутки. Миграция сама остановится при FloodWait/PeerFlood, при достижении дневного лимита и по кнопке Stop. Ограничения Telegram не обходятся.</p>
   </section>
 
   <section class="panel">

@@ -1,14 +1,14 @@
-"""Работа с Telegram через Telethon: вход, проверка групп, анализ участников.
-
-Этап 1: НИКАКИХ операций записи в группы здесь нет (inviteToChannel не вызывается).
-"""
+"""Работа с Telegram через Telethon: вход, проверка групп, анализ, Dry Run и прямое добавление."""
 import asyncio
+import datetime
 import json
+import random
 import re
 import time
 
 from telethon import TelegramClient, errors, functions, utils
-from telethon.tl.types import Channel, Chat, User
+from telethon.tl.functions.channels import InviteToChannelRequest
+from telethon.tl.types import Channel, Chat, InputUser, User
 
 from . import db
 from .config import CREDS_PATH, SESSION_PATH, secure_file
@@ -289,6 +289,152 @@ class TelegramManager:
             batch,
         )
 
+
+    # ---------- настройки миграции ----------
+    DEFAULTS = {"daily_limit": 50, "delay_min": 30, "delay_max": 60}
+    HARD_MAX_DAILY = 400
+    MIN_DELAY = 15
+
+    def get_settings(self) -> dict:
+        return {k: int(db.get_kv(f"mig_{k}", v)) for k, v in self.DEFAULTS.items()}
+
+    def save_settings(self, daily_limit: int, delay_min: int, delay_max: int) -> dict:
+        if not 1 <= daily_limit <= self.HARD_MAX_DAILY:
+            raise ValueError(f"Дневной лимит: от 1 до {self.HARD_MAX_DAILY}")
+        if delay_min < self.MIN_DELAY or delay_max < delay_min:
+            raise ValueError(f"Пауза: минимум {self.MIN_DELAY} с, максимум не меньше минимума")
+        for k, v in (("daily_limit", daily_limit), ("delay_min", delay_min), ("delay_max", delay_max)):
+            db.set_kv(f"mig_{k}", v)
+        return self.get_settings()
+
+    @staticmethod
+    def added_today() -> int:
+        start = datetime.datetime.now(datetime.timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0).timestamp()
+        return db.query("SELECT COUNT(*) c FROM operations WHERE status='added' AND ts>=?", (start,))[0]["c"]
+
+    def _preflight(self) -> list[str]:
+        """Причины, по которым добавлять нельзя. Пустой список = можно."""
+        problems = []
+        tgt = self.groups["target"].get("info") or {}
+        if not self.me:
+            problems.append("Telegram не подключён")
+        if not self.groups["target"].get("entity") or not self.groups["source"].get("entity"):
+            problems.append("Выполните Check Groups для обеих групп в этой сессии")
+        if not tgt.get("ok"):
+            problems.append("Целевая группа не проверена")
+        elif not tgt.get("can_invite"):
+            problems.append("У аккаунта нет права «Добавлять участников» в целевой группе")
+        if not db.get_kv("analysis_at"):
+            problems.append("Сначала выполните Start Analysis")
+        return problems
+
+    async def dry_run(self):
+        """Только диагностика: в Telegram ничего не пишется."""
+        st = self.get_settings()
+        pending = db.stats()["pending"]
+        today = self.added_today()
+        left_today = max(0, st["daily_limit"] - today)
+        days = -(-pending // st["daily_limit"]) if pending else 0
+        problems = self._preflight()
+        avg_delay = (st["delay_min"] + st["delay_max"]) / 2
+        msgs = [
+            f"Dry Run: кандидатов к добавлению — {pending}",
+            f"Лимит в сутки: {st['daily_limit']}, уже добавлено сегодня: {today}, осталось сегодня: {left_today}",
+            f"Пауза между добавлениями: {st['delay_min']}–{st['delay_max']} с "
+            f"(≈{int(left_today * avg_delay / 60)} мин на остаток сегодняшнего лимита)",
+            f"Оценка: ≈{days} дн. при текущем лимите",
+        ]
+        for m in msgs:
+            await self.broadcast({"type": "log", "level": "info", "msg": m})
+        if problems:
+            for pr in problems:
+                await self.broadcast({"type": "log", "level": "warn", "msg": f"Блокер: {pr}"})
+        else:
+            await self.broadcast({"type": "log", "level": "info",
+                                  "msg": "Dry Run: проверки пройдены, миграцию можно запускать"})
+        db.set_kv("dry_run_at", time.time())
+        return {"pending": pending, "today": today, "problems": problems, "days": days}
+
+    async def _sleep_or_stop(self, seconds: float) -> bool:
+        """True, если прервано кнопкой Stop."""
+        try:
+            await asyncio.wait_for(self._stop.wait(), timeout=seconds)
+            return True
+        except asyncio.TimeoutError:
+            return False
+
+    def _mark(self, m, status, reason=None):
+        db.execute("UPDATE members SET status=?, reason=?, updated_at=? WHERE tg_id=?",
+                   (status, reason, time.time(), m["tg_id"]))
+        db.log_op(m["tg_id"], m["username"], status, reason)
+
+    async def migration(self):
+        problems = self._preflight()
+        if problems:
+            raise RuntimeError("; ".join(problems))
+        st = self.get_settings()
+        tgt = self.groups["target"]["entity"]
+        c = self.client
+        log = lambda msg, lvl="info": self.broadcast({"type": "log", "level": lvl, "msg": msg})  # noqa: E731
+        consecutive_errors = 0
+        await log(f"Миграция запущена: лимит {st['daily_limit']}/сутки, пауза {st['delay_min']}–{st['delay_max']} с")
+
+        while True:
+            done_today = self.added_today()
+            self.progress = {"phase": "Добавление участников", "done": done_today, "total": st["daily_limit"]}
+            await self.push_state()
+            if done_today >= st["daily_limit"]:
+                await log(f"Дневной лимит {st['daily_limit']} достигнут — остановка. Продолжите завтра.", "warn")
+                return
+            if self._stop.is_set():
+                await log("Миграция остановлена вручную", "warn")
+                return
+            rows = db.query("SELECT tg_id,username,access_hash FROM members WHERE status='pending' "
+                            "AND is_bot=0 AND is_deleted=0 AND access_hash IS NOT NULL "
+                            "ORDER BY tg_id LIMIT 1")
+            if not rows:
+                await log("Нет больше кандидатов со статусом pending", "info")
+                return
+            m = rows[0]
+            try:
+                res = await c(InviteToChannelRequest(tgt, [InputUser(m["tg_id"], m["access_hash"])]))
+                if getattr(res, "missing_invitees", None):
+                    self._mark(m, "unavailable", "Нельзя добавить (приватность/ограничения пользователя)")
+                else:
+                    self._mark(m, "added", None)
+                consecutive_errors = 0
+            except errors.UserAlreadyParticipantError:
+                self._mark(m, "in_target", "Уже в целевой группе")
+            except (errors.UserPrivacyRestrictedError, errors.UserNotMutualContactError):
+                self._mark(m, "unavailable", "Настройки приватности запрещают добавление")
+                consecutive_errors = 0
+            except (errors.UserChannelsTooMuchError, errors.UserKickedError, errors.UserBannedInChannelError,
+                    errors.UserBlockedError, errors.UserIdInvalidError, errors.InputUserDeactivatedError,
+                    errors.UserBotError, errors.BotsTooMuchError) as e:
+                self._mark(m, "unavailable", type(e).__name__)
+            except errors.PeerFloodError:
+                await log("PeerFlood: Telegram ограничил аккаунт на массовые добавления — остановка. "
+                          "Не повторяйте сегодня.", "error")
+                return
+            except errors.FloodWaitError as e:
+                await log(f"FloodWait {e.seconds} с — остановка. Запустите позже.", "error")
+                return
+            except (errors.ChatAdminRequiredError, errors.ChatWriteForbiddenError,
+                    errors.ChannelPrivateError, errors.UsersTooMuchError) as e:
+                await log(f"{type(e).__name__}: нет прав/доступа к целевой группе — остановка", "error")
+                return
+            except errors.RPCError as e:
+                self._mark(m, "error", f"{type(e).__name__}")
+                consecutive_errors += 1
+                if consecutive_errors >= 5:
+                    await log("5 ошибок API подряд — остановка", "error")
+                    return
+            await self.push_state()
+            if await self._sleep_or_stop(random.uniform(st["delay_min"], st["delay_max"])):
+                await log("Миграция остановлена вручную", "warn")
+                return
+
     # ---------- состояние для UI ----------
     def snapshot(self):
         s = db.stats()
@@ -300,6 +446,8 @@ class TelegramManager:
             "stats": s,
             "state": self.state,
             "progress": self.progress,
+            "settings": self.get_settings(),
+            "added_today": self.added_today(),
         }
 
     async def push_state(self):

@@ -6,6 +6,7 @@ Callback-данные (≤ 64 байт), «id» — это moderation_chats.id, 
   md:fl:<id> md:mu:<id>   циклы лимита флуда и длительности мьюта
   md:sw:<id|g>       стоп-слова           md:swd:<id|g>:<id слова>   удалить слово
   md:wc:<id>         очистить исключения ссылок
+  md:sv:<id>         категории системных сообщений   md:sk:<id>:<категория>   включить/выключить   md:sm:<id>   главный тумблер
   md:st:<id>         статистика           md:rm:<id>         отключить чат
   md:ch              антинакрутка по каналам   md:bt:<id> md:bw:<id>   порог и окно
 Ввод текста (слова, домены, id чата) идёт через общий механизм меню (ForceReply → команда)."""
@@ -36,7 +37,7 @@ FLOOD_PRESETS = [(3, 10), (5, 10), (7, 15), (10, 20)]
 MUTE_PRESETS = [5, 10, 30, 60, 1440]
 BOOST_THRESHOLDS = [10, 20, 30, 50, 100]
 BOOST_WINDOWS = [5, 10, 15, 30, 60]
-TOGGLES = {"antispam", "antiflood", "stopwords", "block_channels", "block_links", "antiboost"}
+TOGGLES = {"antispam", "antiflood", "stopwords", "block_channels", "block_links", "antiboost", "delete_service"}
 
 
 def _allowed(user_id: int | None) -> bool:
@@ -146,6 +147,28 @@ async def _words_count(chat_id: int) -> tuple[int, int]:
     return own, common
 
 
+def _service_line(row: ModerationChat) -> str:
+    if not row.delete_service:
+        return "Системные сообщения («вступил», «закрепил» …): ✅ оставлять"
+    kinds = moderation.parse_service_kinds(row.service_kinds)
+    names = ", ".join(moderation.SERVICE_KINDS[k][0].split(" ", 1)[1].lower() for k in kinds) or "ничего не выбрано"
+    return f"Системные сообщения: 🧹 удалять ({names})"
+
+
+def _service_panel(row: ModerationChat) -> tuple[str, InlineKeyboardMarkup]:
+    enabled = set(moderation.parse_service_kinds(row.service_kinds))
+    text = (
+        f"🧹 <b>Системные сообщения — {html.escape(row.title or str(row.tg_chat_id))}</b>\n"
+        f"Удаление {'включено' if row.delete_service else 'выключено'}. Выберите, какие сообщения убирать из ленты "
+        "(сами события — вступление, закрепление — при этом происходят как обычно)."
+    )
+    kb = [[_b(("🧹 Удалять: включено" if row.delete_service else "✅ Оставлять: удаление выключено"), f"md:sm:{row.id}")]]
+    for kind, (label, _types) in moderation.SERVICE_KINDS.items():
+        kb.append([_b(f"{_mark(kind in enabled)} {label}", f"md:sk:{row.id}:{kind}")])
+    kb.append([_b("⬅️ Назад", f"md:c:{row.id}")])
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
 async def _group_panel(row: ModerationChat) -> tuple[str, InlineKeyboardMarkup]:
     own, common = await _words_count(row.tg_chat_id)
     wl = rules.parse_whitelist(row.link_whitelist or "")
@@ -157,6 +180,7 @@ async def _group_panel(row: ModerationChat) -> tuple[str, InlineKeyboardMarkup]:
         f"Сообщения от имени каналов: {'🚫 запрещены' if row.block_channels else '✅ разрешены'}",
         f"Ссылки от пользователей: {'🚫 запрещены' if row.block_links else '✅ разрешены'}"
         + (f" (исключения: {html.escape(', '.join(wl))})" if wl else ""),
+        _service_line(row),
         "\nАдминистраторы чата и пользователи из списка апруверов не модерируются.",
     ]
     i = row.id
@@ -165,6 +189,7 @@ async def _group_panel(row: ModerationChat) -> tuple[str, InlineKeyboardMarkup]:
         [_b(f"{_mark(row.stopwords)} Стоп-слова", f"md:t:{i}:stopwords")],
         [_b("Сообщения от каналов: " + ("🚫 запрещены" if row.block_channels else "✅ разрешены"), f"md:t:{i}:block_channels")],
         [_b("Ссылки от пользователей: " + ("🚫 запрещены" if row.block_links else "✅ разрешены"), f"md:t:{i}:block_links")],
+        [_b("Системные сообщения: " + ("🧹 удалять" if row.delete_service else "✅ оставлять"), f"md:t:{i}:delete_service"), _b("⚙️ Какие", f"md:sv:{i}")],
         [_b(f"⚙️ Лимит: {row.flood_limit}/{row.flood_window} с", f"md:fl:{i}"), _b(f"🔇 Мьют: {row.mute_minutes} мин", f"md:mu:{i}")],
         [_b("📝 Список стоп-слов", f"md:sw:{i}"), _b("🔗 Исключения ссылок", f"m:pa:mod_link_allow:{i}")],
         [_b("📊 Статистика", f"md:st:{i}"), _b("🗑 Отключить чат", f"md:rm:{i}")],
@@ -382,6 +407,14 @@ async def on_panel_callback(callback: CallbackQuery) -> None:
             stored = await session.get(ModerationChat, row.id)
             if action == "t" and parts[3] in TOGGLES:
                 setattr(stored, parts[3], not getattr(stored, parts[3]))
+                if parts[3] == "delete_service" and stored.delete_service and not moderation.parse_service_kinds(stored.service_kinds):
+                    stored.service_kinds = moderation.DEFAULT_SERVICE_KINDS  # включили, а категорий нет — берём все
+            elif action == "sm":
+                stored.delete_service = not stored.delete_service
+                if stored.delete_service and not moderation.parse_service_kinds(stored.service_kinds):
+                    stored.service_kinds = moderation.DEFAULT_SERVICE_KINDS
+            elif action == "sk":
+                stored.service_kinds = moderation.toggle_service_kind(stored.service_kinds, parts[3])
             elif action == "fl":
                 stored.flood_limit, stored.flood_window = _next(FLOOD_PRESETS, (stored.flood_limit, stored.flood_window))
             elif action == "mu":
@@ -401,5 +434,7 @@ async def on_panel_callback(callback: CallbackQuery) -> None:
             await _show(callback, *await _channels_panel())
         elif action == "st":
             await _show(callback, *await _stats_panel(row))
+        elif action in ("sv", "sk", "sm"):
+            await _show(callback, *_service_panel(await _get_row(row.id)))
         else:
             await _show(callback, *await _group_panel(await _get_row(row.id)))

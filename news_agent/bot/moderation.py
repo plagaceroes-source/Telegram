@@ -43,12 +43,54 @@ _USER_CONTENT = {
     "sticker", "poll", "contact", "location", "venue", "dice", "story", "game", "invoice",
 }
 
+# Категории системных сообщений: ключ -> (название для панели, типы сообщений Telegram).
+SERVICE_KINDS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "join": ("👋 Вступили в чат", ("new_chat_members",)),
+    "leave": ("🚪 Вышли или исключены", ("left_chat_member",)),
+    "pin": ("📌 Закрепления", ("pinned_message",)),
+    "chat_info": (
+        "✏️ Смена названия и фото, создание чата",
+        (
+            "new_chat_title", "new_chat_photo", "delete_chat_photo", "group_chat_created", "supergroup_chat_created",
+            "channel_chat_created", "migrate_to_chat_id", "migrate_from_chat_id", "chat_background_set",
+            "chat_owner_changed", "chat_owner_left",
+        ),
+    ),
+    "video_chat": (
+        "🎥 Видеочаты",
+        ("video_chat_scheduled", "video_chat_started", "video_chat_ended", "video_chat_participants_invited"),
+    ),
+    "other": (
+        "🧩 Прочие системные",
+        (
+            "message_auto_delete_timer_changed", "forum_topic_created", "forum_topic_edited", "forum_topic_closed",
+            "forum_topic_reopened", "general_forum_topic_hidden", "general_forum_topic_unhidden", "boost_added",
+            "write_access_allowed", "proximity_alert_triggered",
+        ),
+    ),
+}
+DEFAULT_SERVICE_KINDS = ",".join(SERVICE_KINDS)
+_SERVICE_TYPE_TO_KIND = {t: kind for kind, (_, types) in SERVICE_KINDS.items() for t in types}
+
+
+def parse_service_kinds(raw: str) -> tuple[str, ...]:
+    return tuple(k for k in (raw or "").split(",") if k in SERVICE_KINDS)
+
+
+def toggle_service_kind(raw: str, kind: str) -> str:
+    """Включает/выключает категорию в строке «join,leave,…», сохраняя порядок из SERVICE_KINDS."""
+    current = set(parse_service_kinds(raw))
+    current.symmetric_difference_update({kind} if kind in SERVICE_KINDS else set())
+    return ",".join(k for k in SERVICE_KINDS if k in current)
+
+
 REASON_LABELS = {
     "spam": "Спам",
     "flood": "Флуд",
     "stopword": "Стоп-слова",
     "channel": "Сообщения от каналов",
     "links": "Ссылки",
+    "service": "Системные сообщения",
 }
 
 
@@ -65,10 +107,14 @@ class ChatConfig:
     flood_window: int
     mute_minutes: int
     link_whitelist: tuple[str, ...]
+    delete_service: bool = False
+    service_kinds: tuple[str, ...] = ()
 
     @property
     def active(self) -> bool:
-        return self.antispam or self.antiflood or self.stopwords or self.block_channels or self.block_links
+        return (
+            self.antispam or self.antiflood or self.stopwords or self.block_channels or self.block_links or self.delete_service
+        )
 
 
 @dataclass(frozen=True)
@@ -111,6 +157,8 @@ def _to_config(row: ModerationChat) -> ChatConfig:
         flood_window=row.flood_window or 10,
         mute_minutes=row.mute_minutes or 10,
         link_whitelist=tuple(rules.parse_whitelist(row.link_whitelist or "")),
+        delete_service=bool(row.delete_service),
+        service_kinds=parse_service_kinds(row.service_kinds),
     )
 
 
@@ -362,6 +410,17 @@ async def enforce(bot: Bot, message: Message, config: ChatConfig, violation: Vio
     logger.info("Модерация: чат %s, %s — %s (%s) → %s", message.chat.id, name, violation.reason, violation.detail, action)
 
 
+async def delete_service_message(bot: Bot, message: Message, kind: str) -> None:
+    """Удаляет системное сообщение («X вступил», «Y закрепил сообщение» …) и пишет событие в статистику."""
+    try:
+        await message.delete()
+    except Exception as e:
+        logger.warning("Модерация: не удалось удалить системное сообщение %s в чате %s: %s", message.message_id, message.chat.id, e)
+        await _warn_no_rights(bot, message, e)
+        return
+    await _log_event(message, Violation("service", SERVICE_KINDS[kind][0]), "delete")
+
+
 class ModerationMiddleware(BaseMiddleware):
     """Внешний middleware для message и edited_message диспетчера."""
 
@@ -372,7 +431,20 @@ class ModerationMiddleware(BaseMiddleware):
         self, handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]], event: TelegramObject, data: dict[str, Any]
     ) -> Any:
         message = event if isinstance(event, Message) else None
-        if message is None or message.chat.type not in ("group", "supergroup") or _content_type(message) not in _USER_CONTENT:
+        if message is None or message.chat.type not in ("group", "supergroup"):
+            return await handler(event, data)
+        content_type = _content_type(message)
+        service_kind = _SERVICE_TYPE_TO_KIND.get(content_type)
+        if service_kind is not None:
+            try:
+                config = await get_config(message.chat.id)
+                if config is not None and config.delete_service and service_kind in config.service_kinds:
+                    await delete_service_message(data["bot"], message, service_kind)
+                    return None
+            except Exception:
+                logger.exception("Ошибка удаления системного сообщения в чате %s", message.chat.id)
+            return await handler(event, data)
+        if content_type not in _USER_CONTENT:
             return await handler(event, data)
         try:
             config = await get_config(message.chat.id)

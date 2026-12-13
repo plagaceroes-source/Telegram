@@ -503,6 +503,9 @@ class ModerationChat(Base):
     block_channels: Mapped[bool] = mapped_column(default=False)  # True: сообщения «от имени каналов» запрещены
     block_links: Mapped[bool] = mapped_column(default=False)  # True: ссылки от пользователей запрещены
     antiboost: Mapped[bool] = mapped_column(default=False)  # только для kind=channel
+    delete_service: Mapped[bool] = mapped_column(default=False)  # удалять системные сообщения («вступил», «закрепил» …)
+    # Какие категории системных сообщений удалять (ключи из news_agent/bot/moderation.SERVICE_KINDS).
+    service_kinds: Mapped[str] = mapped_column(String(100), default="join,leave,pin,chat_info,video_chat,other")
 
     flood_limit: Mapped[int] = mapped_column(default=5)  # сообщений…
     flood_window: Mapped[int] = mapped_column(default=10)  # …за столько секунд

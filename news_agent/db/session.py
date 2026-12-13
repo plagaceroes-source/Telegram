@@ -39,7 +39,11 @@ async def _widen_columns(conn) -> None:
 
 
 # Новые колонки в уже существующих таблицах: create_all их не добавляет.
-_ADD_COLUMNS = [("link_clicks", "source", "VARCHAR(8) NOT NULL DEFAULT 'link'")]
+_ADD_COLUMNS = [
+    ("link_clicks", "source", "VARCHAR(8) NOT NULL DEFAULT 'link'"),
+    ("moderation_chats", "delete_service", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("moderation_chats", "service_kinds", "VARCHAR(100) NOT NULL DEFAULT 'join,leave,pin,chat_info,video_chat,other'"),
+]
 
 
 async def _add_missing_columns(conn) -> None:

@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Telegram Migration Panel</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Migration Panel</h1>
+  <div class="pills">
+    <span class="pill" id="pill-tg">Telegram: —</span>
+    <span class="pill" id="pill-src">Source: —</span>
+    <span class="pill" id="pill-tgt">Target: —</span>
+  </div>
+</header>
+
+<main>
+  <section class="cards" id="cards"></section>
+
+  <section class="panel" id="progress-box" hidden>
+    <div class="row"><b id="prog-phase"></b><span id="prog-num"></span></div>
+    <div class="bar"><div id="prog-bar"></div></div>
+  </section>
+
+  <section class="panel">
+    <h2>1. Подключение Telegram</h2>
+    <div class="grid">
+      <input id="api_id" placeholder="api_id" inputmode="numeric" autocomplete="off">
+      <input id="api_hash" placeholder="api_hash" type="password" autocomplete="off">
+      <button id="btn-connect">Connect Telegram</button>
+    </div>
+    <div class="grid" id="login-box" hidden>
+      <input id="phone" placeholder="+79991234567">
+      <button id="btn-code" class="ghost">Получить код</button>
+      <input id="code" placeholder="Код из Telegram">
+      <input id="pwd" placeholder="Пароль 2FA (если есть)" type="password">
+      <button id="btn-signin">Войти</button>
+    </div>
+    <p class="muted" id="account"></p>
+  </section>
+
+  <section class="panel">
+    <h2>2. Группы</h2>
+    <div class="grid">
+      <input id="source" placeholder="Source Group: @username или https://t.me/…">
+      <input id="target" placeholder="Target Group: @username или https://t.me/…">
+      <button id="btn-check">Check Groups</button>
+    </div>
+    <div class="groups" id="groups"></div>
+  </section>
+
+  <section class="panel">
+    <h2>3. Управление</h2>
+    <div class="actions">
+      <button id="btn-analysis">Start Analysis</button>
+      <button id="btn-dry" disabled title="Этап 2">Dry Run</button>
+      <button id="btn-migrate" disabled title="Этап 2">Start Migration</button>
+      <button id="btn-stop" class="danger">Stop</button>
+    </div>
+    <p class="muted">Dry Run и Start Migration включатся на втором этапе — после проверки ограничений и прав.</p>
+  </section>
+
+  <section class="panel">
+    <div class="row">
+      <h2>Журнал операций</h2>
+      <a id="csv" class="link" href="#">Экспорт CSV</a>
+    </div>
+    <div class="tabs" id="tabs">
+      <button data-f="all" class="on">Все</button>
+      <button data-f="success">Успешные</button>
+      <button data-f="unavailable">Недоступные</button>
+      <button data-f="error">Ошибки</button>
+      <button data-f="in_target">Уже в целевой</button>
+    </div>
+    <div class="scroll">
+      <table><thead><tr><th>Telegram ID</th><th>Username</th><th>Статус</th><th>Причина</th><th>Время</th></tr></thead>
+      <tbody id="rows"></tbody></table>
+    </div>
+    <p class="muted" id="total"></p>
+  </section>
+
+  <pre class="console" id="console"></pre>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

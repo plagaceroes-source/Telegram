@@ -46,7 +46,8 @@ _USER_CONTENT = {
 
 # Категории системных сообщений: ключ -> (название для панели, типы сообщений Telegram).
 SERVICE_KINDS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "join": ("👋 Вступили в чат", ("new_chat_members",)),
+    # community_chat_joined — «X вступил(а) в группу через сообщество» (новый тип Telegram, при вступлении участников из сообщества).
+    "join": ("👋 Вступили в чат", ("new_chat_members", "community_chat_joined")),
     "leave": ("🚪 Вышли или исключены", ("left_chat_member",)),
     "pin": ("📌 Закрепления", ("pinned_message",)),
     "chat_info": (
@@ -66,7 +67,7 @@ SERVICE_KINDS: dict[str, tuple[str, tuple[str, ...]]] = {
         (
             "message_auto_delete_timer_changed", "forum_topic_created", "forum_topic_edited", "forum_topic_closed",
             "forum_topic_reopened", "general_forum_topic_hidden", "general_forum_topic_unhidden", "boost_added",
-            "write_access_allowed", "proximity_alert_triggered",
+            "write_access_allowed", "proximity_alert_triggered", "community_chat_added", "community_chat_removed",
         ),
     ),
 }
@@ -234,6 +235,18 @@ async def _linked_chat_id(bot: Bot, chat_id: int) -> int | None:
         logger.exception("Не удалось получить привязанный канал чата %s", chat_id)
     _linked_cache[chat_id] = (time.monotonic() + LINKED_TTL, linked)
     return linked
+
+
+def _service_type(message: Message, content_type: str) -> str | None:
+    """Тип системного сообщения. Если версия aiogram не знает новый тип Telegram (content_type = unknown),
+    ищем его среди «лишних» полей сообщения — aiogram их сохраняет."""
+    if content_type in _SERVICE_TYPE_TO_KIND:
+        return content_type
+    if content_type == "unknown":
+        for key in (message.model_extra or {}):
+            if key in _SERVICE_TYPE_TO_KIND:
+                return key
+    return None
 
 
 def _content_type(message: Message) -> str:
@@ -459,7 +472,13 @@ class ModerationMiddleware(BaseMiddleware):
         if message is None or message.chat.type not in ("group", "supergroup"):
             return await handler(event, data)
         content_type = _content_type(message)
-        service_kind = _SERVICE_TYPE_TO_KIND.get(content_type)
+        service_type = _service_type(message, content_type)
+        service_kind = _SERVICE_TYPE_TO_KIND.get(service_type) if service_type else None
+        if content_type == "unknown" and service_kind is None:
+            # Тип, которого бот не знает: пишем в лог и в диагностику, чтобы его можно было добавить.
+            extra = sorted((message.model_extra or {}).keys())
+            _stats(message.chat.id).setdefault("unknown", Counter())[",".join(extra) or "?"] += 1
+            logger.info("Модерация: неизвестный тип сообщения в чате %s, поля: %s", message.chat.id, extra)
         stats = _stats(message.chat.id)
         stats["messages"] += 1
         stats["last_message_at"] = time.time()

@@ -184,6 +184,8 @@ async def diagnose(bot: Bot, chat_id: int, title: str = "") -> str:
         f"\nС запуска бота ({since}): сообщений из этого чата получено {st['messages']} (последнее: {_ago(st['last_message_at'])}); "
         f"системных: {svc}; удалено {st['deleted']}, ошибок удаления {st['failed']}."
     )
+    if st.get("unknown"):
+        lines.append("Неизвестные боту типы сообщений: " + html.escape(", ".join(f"{k} ×{n}" for k, n in st["unknown"].items())))
     if st["last_error"]:
         lines.append(f"Последняя ошибка удаления: <code>{html.escape(st['last_error'])}</code>")
 

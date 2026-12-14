@@ -75,6 +75,7 @@ function openWS() {
     const m = JSON.parse(e.data);
     if (m.type === 'state') { render(m); if (Date.now() - last > 2000) { last = Date.now(); loadRows(); } }
     else if (m.type === 'log') log(m.msg, m.level);
+    else if (m.type === 'logs') { $('console').textContent = ''; m.items.forEach(i => log(i.msg, i.level)); }
   };
   ws.onclose = () => setTimeout(openWS, 2000);
 }

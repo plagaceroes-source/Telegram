@@ -21,9 +21,15 @@ STATIC = Path(__file__).resolve().parent.parent / "static"
 app = FastAPI(title="Telegram Migration Panel", docs_url=None, redoc_url=None, openapi_url=None)
 
 clients: set[WebSocket] = set()
+recent_logs: list[dict] = []   # последние сообщения консоли, переживают обновление страницы
 
 
 async def broadcast(msg: dict):
+    if msg.get("type") == "log":
+        import time as _t
+        msg = {**msg, "ts": _t.time()}
+        recent_logs.append(msg)
+        del recent_logs[:-100]
     dead = []
     for ws in clients:
         try:
@@ -295,6 +301,7 @@ async def ws_endpoint(ws: WebSocket):
     clients.add(ws)
     try:
         await ws.send_text(json.dumps(mgr.snapshot(), default=str, ensure_ascii=False))
+        await ws.send_text(json.dumps({"type": "logs", "items": recent_logs}, default=str, ensure_ascii=False))
         while True:
             await ws.receive_text()
     except WebSocketDisconnect:

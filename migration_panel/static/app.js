@@ -7,7 +7,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let filter = 'all', busy = false;
 
-const log = (m, lvl='info') => { const c=$('console'); c.textContent += `[${new Date().toLocaleTimeString()}] ${m}\n`; c.scrollTop=c.scrollHeight; };
+const log = (m, lvl='info', ts) => { const c=$('console'); c.textContent += `[${(ts ? new Date(ts*1000) : new Date()).toLocaleTimeString()}] ${m}\n`; c.scrollTop=c.scrollHeight; };
 
 async function api(path, body) {
   const r = await fetch('/api/' + path, {
@@ -74,8 +74,8 @@ function openWS() {
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
     if (m.type === 'state') { render(m); if (Date.now() - last > 2000) { last = Date.now(); loadRows(); } }
-    else if (m.type === 'log') log(m.msg, m.level);
-    else if (m.type === 'logs') { $('console').textContent = ''; m.items.forEach(i => log(i.msg, i.level)); }
+    else if (m.type === 'log') log(m.msg, m.level, m.ts);
+    else if (m.type === 'logs') { $('console').textContent = ''; m.items.forEach(i => log(i.msg, i.level, i.ts)); }
   };
   ws.onclose = () => setTimeout(openWS, 2000);
 }

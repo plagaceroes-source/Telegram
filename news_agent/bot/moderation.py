@@ -15,6 +15,7 @@ import asyncio
 import datetime as dt
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -132,6 +133,22 @@ _duplicates = rules.DuplicateTracker()
 _flood = rules.FloodTracker()
 _spam_strikes: dict[tuple[int, int], list[float]] = {}
 _notice_tasks: set[asyncio.Task] = set()  # сильные ссылки, иначе GC может убить задачу во время sleep()
+
+
+# Счётчики «что видел бот» по чатам — для диагностики (/mod_check): работают с запуска процесса.
+_started_at = time.time()
+_diag: dict[int, dict] = {}
+
+
+def _stats(chat_id: int) -> dict:
+    return _diag.setdefault(
+        chat_id,
+        {"messages": 0, "service": Counter(), "deleted": 0, "failed": 0, "last_error": "", "last_message_at": None, "last_service_at": None},
+    )
+
+
+def get_diag(chat_id: int) -> dict:
+    return _stats(chat_id)
 
 
 def invalidate_cache(chat_id: int | None = None) -> None:
@@ -382,12 +399,16 @@ async def _log_event(message: Message, violation: Violation, action: str) -> Non
 async def enforce(bot: Bot, message: Message, config: ChatConfig, violation: Violation) -> None:
     """Удаляет нарушающее сообщение; при повторах — мьют на время."""
     action = "delete"
+    stats = _stats(message.chat.id)
     try:
         await message.delete()
     except Exception as e:
         logger.warning("Модерация: не удалось удалить сообщение %s в чате %s: %s", message.message_id, message.chat.id, e)
+        stats["failed"] += 1
+        stats["last_error"] = str(e)[:200]
         await _warn_no_rights(bot, message, e)
         return
+    stats["deleted"] += 1
 
     user_id = message.from_user.id if message.from_user else 0
     name = _user_label(message) or "Участник"
@@ -412,12 +433,16 @@ async def enforce(bot: Bot, message: Message, config: ChatConfig, violation: Vio
 
 async def delete_service_message(bot: Bot, message: Message, kind: str) -> None:
     """Удаляет системное сообщение («X вступил», «Y закрепил сообщение» …) и пишет событие в статистику."""
+    stats = _stats(message.chat.id)
     try:
         await message.delete()
     except Exception as e:
         logger.warning("Модерация: не удалось удалить системное сообщение %s в чате %s: %s", message.message_id, message.chat.id, e)
+        stats["failed"] += 1
+        stats["last_error"] = str(e)[:200]
         await _warn_no_rights(bot, message, e)
         return
+    stats["deleted"] += 1
     await _log_event(message, Violation("service", SERVICE_KINDS[kind][0]), "delete")
 
 
@@ -435,14 +460,29 @@ class ModerationMiddleware(BaseMiddleware):
             return await handler(event, data)
         content_type = _content_type(message)
         service_kind = _SERVICE_TYPE_TO_KIND.get(content_type)
+        stats = _stats(message.chat.id)
+        stats["messages"] += 1
+        stats["last_message_at"] = time.time()
         if service_kind is not None:
+            stats["service"][service_kind] += 1
+            stats["last_service_at"] = time.time()
+            decision = "ошибка"
             try:
                 config = await get_config(message.chat.id)
-                if config is not None and config.delete_service and service_kind in config.service_kinds:
+                if config is None:
+                    decision = "чат не подключён к модерации (/mod)"
+                elif not config.delete_service:
+                    decision = "удаление системных выключено"
+                elif service_kind not in config.service_kinds:
+                    decision = "эта категория выключена"
+                else:
+                    decision = "удаляю"
+                    logger.info("Модерация: системное сообщение %s (%s) в чате %s — %s", service_kind, content_type, message.chat.id, decision)
                     await delete_service_message(data["bot"], message, service_kind)
                     return None
             except Exception:
                 logger.exception("Ошибка удаления системного сообщения в чате %s", message.chat.id)
+            logger.info("Модерация: системное сообщение %s (%s) в чате %s — не удаляю: %s", service_kind, content_type, message.chat.id, decision)
             return await handler(event, data)
         if content_type not in _USER_CONTENT:
             return await handler(event, data)

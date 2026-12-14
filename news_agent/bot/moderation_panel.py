@@ -7,7 +7,7 @@ Callback-данные (≤ 64 байт), «id» — это moderation_chats.id, 
   md:sw:<id|g>       стоп-слова           md:swd:<id|g>:<id слова>   удалить слово
   md:wc:<id>         очистить исключения ссылок
   md:sv:<id>         категории системных сообщений   md:sk:<id>:<категория>   включить/выключить   md:sm:<id>   главный тумблер
-  md:st:<id>         статистика           md:rm:<id>         отключить чат
+  md:dg:<id>         проверка (почему не работает)   md:st:<id>         статистика           md:rm:<id>         отключить чат
   md:ch              антинакрутка по каналам   md:bt:<id> md:bw:<id>   порог и окно
 Ввод текста (слова, домены, id чата) идёт через общий механизм меню (ForceReply → команда)."""
 from __future__ import annotations
@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import html
 import logging
+import time
 from collections import Counter
 
 from aiogram import Bot, F, Router
@@ -124,6 +125,84 @@ async def _bot_rights_note(bot: Bot, chat_id: int) -> str:
 
 # --- отображение ----------------------------------------------------------------------------
 
+def _ago(ts: float | None) -> str:
+    if not ts:
+        return "ни разу"
+    seconds = int(time.time() - ts)
+    if seconds < 90:
+        return f"{seconds} с назад"
+    if seconds < 5400:
+        return f"{seconds // 60} мин назад"
+    return f"{seconds // 3600} ч назад"
+
+
+async def diagnose(bot: Bot, chat_id: int, title: str = "") -> str:
+    """Отчёт «почему модерация не работает»: подключён ли чат, права бота, что бот реально получает."""
+    async with session_scope() as session:
+        row = (await session.execute(select(ModerationChat).where(ModerationChat.tg_chat_id == chat_id))).scalars().first()
+    name = html.escape(title or (row.title if row else "") or str(chat_id))
+    lines = [f"🔎 <b>Проверка: {name}</b>  <code>{chat_id}</code>"]
+    hints: list[str] = []
+
+    if row is None:
+        lines.append("Подключение к модерации: ❌ чат не подключён")
+        hints.append("Отправьте /mod прямо в этой группе (или «Подключить чат» в меню) — сейчас бот её не модерирует.")
+    elif row.kind != "group":
+        lines.append("Подключение к модерации: ⚠ это канал, а не группа")
+    else:
+        lines.append(f"Подключение к модерации: ✅ да (id {row.id})")
+        on = [label for label, flag in (("антиспам", row.antispam), ("антифлуд", row.antiflood), ("стоп-слова", row.stopwords), ("запрет каналов", row.block_channels), ("запрет ссылок", row.block_links)) if flag]
+        lines.append("Включено: " + (", ".join(on) if on else "ни один из фильтров"))
+        kinds = moderation.parse_service_kinds(row.service_kinds)
+        lines.append(
+            "Системные сообщения: "
+            + (f"🧹 удалять ({len(kinds)} из {len(moderation.SERVICE_KINDS)} категорий)" if row.delete_service else "✅ оставлять (удаление выключено)")
+        )
+        if row.delete_service and not kinds:
+            hints.append("Удаление системных включено, но ни одна категория не выбрана — откройте «⚙️ Какие».")
+
+    can_delete = None
+    try:
+        me = await bot.get_chat_member(chat_id, bot.id)
+        if me.status in ("administrator", "creator"):
+            can_delete = True if me.status == "creator" else bool(getattr(me, "can_delete_messages", False))
+            restrict = True if me.status == "creator" else bool(getattr(me, "can_restrict_members", False))
+            lines.append(f"Права бота: администратор · удалять сообщения: {'✅' if can_delete else '❌'} · блокировать: {'✅' if restrict else '❌'}")
+            if not can_delete:
+                hints.append("У бота нет права «Удалять сообщения»: в настройках группы → Администраторы → бот → включите его.")
+        else:
+            lines.append(f"Права бота: ❌ не администратор (статус: {html.escape(str(me.status))})")
+            hints.append("Бот не администратор группы — назначьте его админом с правом «Удалять сообщения».")
+    except Exception as e:
+        lines.append(f"Права бота: ❌ не удалось проверить ({html.escape(str(e)[:120])})")
+        hints.append("Бот не видит эту группу: проверьте, что он добавлен в неё и что id чата верный.")
+
+    st = moderation.get_diag(chat_id)
+    since = _ago(moderation._started_at)
+    svc = ", ".join(f"{moderation.SERVICE_KINDS[k][0].split(' ', 1)[1].lower()} {n}" for k, n in st["service"].items()) or "нет"
+    lines.append(
+        f"\nС запуска бота ({since}): сообщений из этого чата получено {st['messages']} (последнее: {_ago(st['last_message_at'])}); "
+        f"системных: {svc}; удалено {st['deleted']}, ошибок удаления {st['failed']}."
+    )
+    if st["last_error"]:
+        lines.append(f"Последняя ошибка удаления: <code>{html.escape(st['last_error'])}</code>")
+
+    if row is not None and st["messages"] == 0:
+        hints.append(
+            "Бот не получил ни одного сообщения из этой группы после запуска. Либо в группе пока никто не писал, "
+            "либо апдейты забирает другой экземпляр бота (проверьте в Railway, что запущен один сервис с этим токеном), "
+            "либо бот не администратор."
+        )
+    elif row is not None and row.delete_service and st["service"] and st["failed"] == 0 and st["deleted"] == 0:
+        hints.append("Системные сообщения приходят, но не удаляются без ошибок — проверьте, что включена нужная категория.")
+    elif row is not None and row.delete_service and st["messages"] and not st["service"]:
+        hints.append("Обычные сообщения приходят, а системных не было — проверьте, что событие произошло уже после запуска бота (вступление/выход/закрепление).")
+    if st["failed"]:
+        hints.append("Удаление не удалось — чаще всего у бота нет права «Удалять сообщения» (см. текст ошибки выше).")
+    lines.append("\n" + ("\n".join("➡️ " + h for h in hints) if hints else "✅ Явных проблем не видно."))
+    return "\n".join(lines)
+
+
 async def _home() -> tuple[str, InlineKeyboardMarkup]:
     groups = await _list_groups()
     rows = [[_b(f"💬 {g.title or g.tg_chat_id}", f"md:c:{g.id}")] for g in groups]
@@ -192,7 +271,8 @@ async def _group_panel(row: ModerationChat) -> tuple[str, InlineKeyboardMarkup]:
         [_b("Системные сообщения: " + ("🧹 удалять" if row.delete_service else "✅ оставлять"), f"md:t:{i}:delete_service"), _b("⚙️ Какие", f"md:sv:{i}")],
         [_b(f"⚙️ Лимит: {row.flood_limit}/{row.flood_window} с", f"md:fl:{i}"), _b(f"🔇 Мьют: {row.mute_minutes} мин", f"md:mu:{i}")],
         [_b("📝 Список стоп-слов", f"md:sw:{i}"), _b("🔗 Исключения ссылок", f"m:pa:mod_link_allow:{i}")],
-        [_b("📊 Статистика", f"md:st:{i}"), _b("🗑 Отключить чат", f"md:rm:{i}")],
+        [_b("📊 Статистика", f"md:st:{i}"), _b("🔎 Проверка", f"md:dg:{i}")],
+        [_b("🗑 Отключить чат", f"md:rm:{i}")],
         [_b("⬅️ К списку чатов", "md:home")],
     ]
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb)
@@ -297,6 +377,27 @@ async def cmd_mod(message: Message, bot: Bot) -> None:
     await message.answer(text, reply_markup=kb, parse_mode="HTML")
 
 
+@router.message(Command("mod_check"), _message_allowed)
+async def cmd_mod_check(message: Message, command: CommandObject, bot: Bot) -> None:
+    """Диагностика модерации. В группе — для этой группы; в личке — для всех подключённых или для chat_id из аргумента."""
+    arg = (command.args or "").strip()
+    if message.chat.type in ("group", "supergroup"):
+        targets = [(message.chat.id, message.chat.title or "")]
+    elif arg:
+        try:
+            targets = [(int(arg.split()[0]), "")]
+        except ValueError:
+            await message.reply("Использование: /mod_check [chat_id]. В группе команда проверяет саму группу.")
+            return
+    else:
+        targets = [(g.tg_chat_id, g.title) for g in await _list_groups()]
+        if not targets:
+            await message.reply("Подключённых чатов нет. Отправьте /mod в группе, которую нужно модерировать.")
+            return
+    for chat_id, title in targets:
+        await message.answer(await diagnose(bot, chat_id, title), parse_mode="HTML")
+
+
 @router.message(Command("mod_add"), _message_allowed)
 async def cmd_mod_add(message: Message, command: CommandObject, bot: Bot) -> None:
     try:
@@ -388,6 +489,13 @@ async def on_panel_callback(callback: CallbackQuery) -> None:
         await _show(callback, *await _home())
     elif action == "ch":
         await _show(callback, *await _channels_panel())
+    elif action == "dg":
+        row = await _get_row(int(parts[2]))
+        if row is None:
+            await callback.answer("Чат не найден", show_alert=True)
+            return
+        text = await diagnose(callback.bot, row.tg_chat_id, row.title)
+        await _show(callback, text, InlineKeyboardMarkup(inline_keyboard=[[_b("🔄 Обновить", f"md:dg:{row.id}")], [_b("⬅️ Назад", f"md:c:{row.id}")]]))
     elif action == "sw":
         if parts[2] != "g" and await _get_row(int(parts[2])) is None:
             await callback.answer("Чат не найден", show_alert=True)

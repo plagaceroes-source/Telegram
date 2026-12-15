@@ -42,6 +42,7 @@ async def _widen_columns(conn) -> None:
 _ADD_COLUMNS = [
     ("link_clicks", "source", "VARCHAR(8) NOT NULL DEFAULT 'link'"),
     ("moderation_chats", "delete_service", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("moderation_chats", "allowed_channels", "VARCHAR(1000) NOT NULL DEFAULT ''"),
     ("moderation_chats", "service_kinds", "VARCHAR(100) NOT NULL DEFAULT 'join,leave,pin,chat_info,video_chat,other'"),
 ]
 

@@ -115,6 +115,33 @@ def parse_whitelist(raw: str) -> list[str]:
     return [item for item in (_clean_url(part) for part in re.split(r"[,\s;]+", raw or "")) if item]
 
 
+def parse_channel_refs(raw: str) -> list[str]:
+    """Каналы из текста: «@name», «t.me/name», «https://t.me/name/123» → «name» (нижний регистр);
+    числовой id («-1001234567890») остаётся как есть. Служебные ссылки t.me/+… и c/… не подходят."""
+    refs: list[str] = []
+    for part in re.split(r"[,\s;]+", raw or ""):
+        part = part.strip().rstrip(".,;:!?)»”\"'")
+        if not part:
+            continue
+        if re.fullmatch(r"-?\d{5,}", part):
+            ref = part
+        else:
+            part = re.sub(r"(?i)^(?:https?://)?(?:www\.)?(?:t|telegram)\.me/", "", part)
+            part = part.lstrip("@").split("/", 1)[0].split("?", 1)[0].lower()
+            if not re.fullmatch(r"[a-z][a-z0-9_]{3,31}", part):
+                continue
+            ref = part
+        if ref not in refs:
+            refs.append(ref)
+    return refs
+
+
+def channel_allowed(allowed: Iterable[str], chat_id: int | None, username: str | None) -> bool:
+    """Канал (по id или @username) есть в списке разрешённых."""
+    allowed = set(allowed)
+    return bool((chat_id is not None and str(chat_id) in allowed) or (username and username.lower() in allowed))
+
+
 def link_allowed(link: str, whitelist: Iterable[str]) -> bool:
     """Ссылка разрешена, если совпадает с записью белого списка: домен («example.com» разрешает и
     поддомены) или домен с путём («t.me/budvkurse_cb» разрешает ссылки внутри этого канала)."""

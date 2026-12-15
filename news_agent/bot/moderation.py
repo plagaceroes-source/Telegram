@@ -111,6 +111,7 @@ class ChatConfig:
     link_whitelist: tuple[str, ...]
     delete_service: bool = False
     service_kinds: tuple[str, ...] = ()
+    allowed_channels: tuple[str, ...] = ()
 
     @property
     def active(self) -> bool:
@@ -177,6 +178,7 @@ def _to_config(row: ModerationChat) -> ChatConfig:
         link_whitelist=tuple(rules.parse_whitelist(row.link_whitelist or "")),
         delete_service=bool(row.delete_service),
         service_kinds=parse_service_kinds(row.service_kinds),
+        allowed_channels=tuple(rules.parse_channel_refs(row.allowed_channels or "")),
     )
 
 
@@ -277,6 +279,28 @@ def _user_label(message: Message) -> str:
     if user is None:
         return ""
     return (f"@{user.username}" if user.username else (user.full_name or str(user.id)))[:100]
+
+
+def _origin_chats(message: Message) -> list:
+    """Каналы и чаты, от имени которых написано сообщение или откуда оно переслано."""
+    chats = []
+    if message.sender_chat:
+        chats.append(message.sender_chat)
+    origin = getattr(message, "forward_origin", None)
+    if origin is not None:
+        chat = getattr(origin, "chat", None) or getattr(origin, "sender_chat", None)
+        if chat is not None:
+            chats.append(chat)
+    if getattr(message, "forward_from_chat", None) is not None:
+        chats.append(message.forward_from_chat)
+    return chats
+
+
+def from_allowed_channel(message: Message, config: ChatConfig) -> bool:
+    """Пост канала из списка разрешённых (от его имени или пересылка) — модерация его не трогает."""
+    if not config.allowed_channels:
+        return False
+    return any(rules.channel_allowed(config.allowed_channels, c.id, getattr(c, "username", None)) for c in _origin_chats(message))
 
 
 async def _is_exempt(bot: Bot, message: Message) -> bool:
@@ -509,7 +533,7 @@ class ModerationMiddleware(BaseMiddleware):
             config = await get_config(message.chat.id)
             if config is not None and config.active:
                 bot: Bot = data["bot"]
-                if not await _is_exempt(bot, message):
+                if not from_allowed_channel(message, config) and not await _is_exempt(bot, message):
                     violation = await evaluate(bot, message, config, is_edit=self.is_edit)
                     if violation is not None:
                         await enforce(bot, message, config, violation)

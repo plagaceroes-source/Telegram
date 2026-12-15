@@ -511,6 +511,8 @@ class ModerationChat(Base):
     flood_window: Mapped[int] = mapped_column(default=10)  # …за столько секунд
     mute_minutes: Mapped[int] = mapped_column(default=10)
     link_whitelist: Mapped[str] = mapped_column(String(1000), default="")  # разрешённые домены/ссылки через запятую
+    # Каналы, чьи посты и пересылки не модерируются: @username (без @, в нижнем регистре) или числовой id, через запятую.
+    allowed_channels: Mapped[str] = mapped_column(String(1000), default="")
     boost_threshold: Mapped[int] = mapped_column(default=20)  # вступлений за окно, после которого шлём оповещение
     boost_window: Mapped[int] = mapped_column(default=10)  # минут
 

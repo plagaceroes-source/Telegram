@@ -253,6 +253,7 @@ def _service_panel(row: ModerationChat) -> tuple[str, InlineKeyboardMarkup]:
 async def _group_panel(row: ModerationChat) -> tuple[str, InlineKeyboardMarkup]:
     own, common = await _words_count(row.tg_chat_id)
     wl = rules.parse_whitelist(row.link_whitelist or "")
+    chans = rules.parse_channel_refs(row.allowed_channels or "")
     lines = [
         f"🛡 <b>{html.escape(row.title or str(row.tg_chat_id))}</b>  <code>{row.tg_chat_id}</code>",
         f"{_mark(row.antispam)} Антиспам (копипаст, инвайт-ссылки, типичный спам)",
@@ -262,6 +263,8 @@ async def _group_panel(row: ModerationChat) -> tuple[str, InlineKeyboardMarkup]:
         f"Ссылки от пользователей: {'🚫 запрещены' if row.block_links else '✅ разрешены'}"
         + (f" (исключения: {html.escape(', '.join(wl))})" if wl else ""),
         _service_line(row),
+        "📣 Разрешённые каналы (их посты и пересылки не удаляются): "
+        + (html.escape(", ".join(("@" + c if not c.lstrip("-").isdigit() else c) for c in chans)) if chans else "нет"),
         "\nАдминистраторы чата и пользователи из списка апруверов не модерируются.",
     ]
     i = row.id
@@ -273,6 +276,7 @@ async def _group_panel(row: ModerationChat) -> tuple[str, InlineKeyboardMarkup]:
         [_b("Системные сообщения: " + ("🧹 удалять" if row.delete_service else "✅ оставлять"), f"md:t:{i}:delete_service"), _b("⚙️ Какие", f"md:sv:{i}")],
         [_b(f"⚙️ Лимит: {row.flood_limit}/{row.flood_window} с", f"md:fl:{i}"), _b(f"🔇 Мьют: {row.mute_minutes} мин", f"md:mu:{i}")],
         [_b("📝 Список стоп-слов", f"md:sw:{i}"), _b("🔗 Исключения ссылок", f"m:pa:mod_link_allow:{i}")],
+        [_b("📣 Разрешённые каналы", f"m:pa:mod_channel_allow:{i}")],
         [_b("📊 Статистика", f"md:st:{i}"), _b("🔎 Проверка", f"md:dg:{i}")],
         [_b("🗑 Отключить чат", f"md:rm:{i}")],
         [_b("⬅️ К списку чатов", "md:home")],
@@ -469,6 +473,31 @@ async def cmd_mod_link_allow(message: Message, command: CommandObject) -> None:
         stored.link_whitelist = ", ".join(items)[:1000]
     moderation.invalidate_cache(row.tg_chat_id)
     await message.reply("Исключения для ссылок: " + (", ".join(items) if items else "список очищен") + ".")
+
+
+@router.message(Command("mod_channel_allow"), _message_allowed)
+async def cmd_mod_channel_allow(message: Message, command: CommandObject) -> None:
+    scope, _, raw = (command.args or "").partition(" ")
+    try:
+        row = await _get_row(int(scope))
+    except ValueError:
+        row = None
+    if row is None or not raw.strip():
+        await message.reply(
+            "Использование: /mod_channel_allow <id чата> <@канал, t.me/канал или id через запятую> "
+            "(знак «-» очищает список). Эти каналы можно пересылать и писать от их имени — модерация их не трогает."
+        )
+        return
+    items = [] if raw.strip() == "-" else rules.parse_channel_refs(raw)
+    if raw.strip() != "-" and not items:
+        await message.reply("Не нашёл ни одного канала. Пришлите @имя, ссылку t.me/имя или числовой id (-100…).")
+        return
+    async with session_scope() as session:
+        stored = await session.get(ModerationChat, row.id)
+        stored.allowed_channels = ", ".join(items)[:1000]
+    moderation.invalidate_cache(row.tg_chat_id)
+    shown = ", ".join(("@" + c if not c.lstrip("-").isdigit() else c) for c in items)
+    await message.reply("Разрешённые каналы: " + (shown if items else "список очищен") + ".")
 
 
 @router.edited_message()

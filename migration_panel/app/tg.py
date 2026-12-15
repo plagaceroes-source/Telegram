@@ -316,6 +316,10 @@ class TelegramManager:
     def _preflight(self) -> list[str]:
         """Причины, по которым добавлять нельзя. Пустой список = можно."""
         problems = []
+        until = float(db.get_kv("mig_blocked_until", 0) or 0)
+        if until > time.time():
+            t = datetime.datetime.fromtimestamp(until, datetime.timezone.utc).strftime("%d.%m %H:%M UTC")
+            problems.append(f"Пауза после ограничения Telegram до {t} — повторные попытки только ухудшают ситуацию")
         tgt = self.groups["target"].get("info") or {}
         if not self.me:
             problems.append("Telegram не подключён")
@@ -414,11 +418,13 @@ class TelegramManager:
                     errors.UserBotError, errors.BotsTooMuchError) as e:
                 self._mark(m, "unavailable", type(e).__name__)
             except errors.PeerFloodError:
+                db.set_kv("mig_blocked_until", time.time() + 24 * 3600)
                 await log("PeerFlood: Telegram ограничил аккаунт на массовые добавления — остановка. "
-                          "Не повторяйте сегодня.", "error")
+                          "Запуск заблокирован на 24 часа.", "error")
                 return
             except errors.FloodWaitError as e:
-                await log(f"FloodWait {e.seconds} с — остановка. Запустите позже.", "error")
+                db.set_kv("mig_blocked_until", time.time() + e.seconds + 60)
+                await log(f"FloodWait {e.seconds} с — остановка. Запуск заблокирован на это время.", "error")
                 return
             except (errors.ChatAdminRequiredError, errors.ChatWriteForbiddenError,
                     errors.ChannelPrivateError, errors.UsersTooMuchError) as e:

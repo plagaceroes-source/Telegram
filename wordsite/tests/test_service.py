@@ -225,3 +225,31 @@ def test_stats_counts_funnel_and_visitors():
     from app import bot
     txt = bot.stats_text(st)
     assert "Выручка: <b>3 €</b>" in txt and "Посетителей: 2" in txt
+
+
+def test_remove_current_word_rolls_back_price_and_previous_returns(tmp_path):
+    from app import images
+    config.LOGO_DIR = str(tmp_path / "logos")
+    a = service.approve(service.create_order("Первое", "", "", "")["id"]); service.confirm_payment(a["id"])
+    name = images.save_logo(_png())
+    b = service.approve(service.create_order("Board", "", "", "", "", name)["id"]); service.confirm_payment(b["id"])
+    assert service.current_word()["text"] == "Board" and service.next_price() == 4
+    cur, prev = service.remove_current_word(service.current_word()["id"])
+    assert cur["text"] == "Board" and prev["text"] == "Первое"
+    assert service.current_word()["text"] == "Первое" and service.next_price() == 2   # снова 2 €
+    assert service.get_order(b["id"])["status"] == "removed"
+    assert not (tmp_path / "logos" / name).exists()
+    # клиент переделал: тот же слот, номер слова без пропуска
+    c = service.approve(service.create_order("Board", "", "", "")["id"]); assert c["price"] == 2
+    service.confirm_payment(c["id"])
+    assert [w["id"] for w in service.all_words()] == [2, 1]
+    assert service.stats()["all"]["revenue"] == 3  # 1 + 2: снятая покупка не считается
+
+
+def test_remove_blocked_when_nothing_or_slot_locked_or_stale():
+    with pytest.raises(service.OrderError):
+        service.remove_current_word()
+    a = service.approve(service.create_order("А", "", "", "")["id"]); service.confirm_payment(a["id"])
+    service.approve(service.create_order("Б", "", "", "")["id"])      # слот занят оплатой
+    with pytest.raises(service.OrderError):
+        service.remove_current_word()

@@ -8,7 +8,8 @@ const MSG={
   live:["Готово!","Слово уже на главной.","ok"],
   rejected:["Заявка отклонена","Загляни в правила и подай новую.","bad"],
   expired:["Время вышло","Очередь слетела. Подай заявку заново.","bad"],
-  cancelled:["Заявка отменена","","bad"]
+  cancelled:["Заявка отменена","","bad"],
+  removed:["Слово снято с сайта","Модерация убрала слово. Напиши нам, если нужна помощь.","bad"]
 };
 function draw(){
   if(!last)return;
@@ -37,7 +38,7 @@ async function load(){
     draw();
   }catch(e){}
 }
-setInterval(draw,1000);setInterval(()=>{if(!last||!["live","rejected","expired","cancelled"].includes(last.status))load()},3000);load();
+setInterval(draw,1000);setInterval(()=>{if(!last||!["live","rejected","expired","cancelled","removed"].includes(last.status))load()},3000);load();
 $("claim").onclick=async()=>{
   const m=document.querySelector("input[name=m]:checked").value;
   $("claim").disabled=true;

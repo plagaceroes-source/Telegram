@@ -362,10 +362,10 @@ def stats(now=None) -> dict:
             r = _one(
                 "SELECT COUNT(*) created,"
                 " COALESCE(SUM(approved_at IS NOT NULL),0) approved,"
-                " COALESCE(SUM(paid_at IS NOT NULL),0) paid,"
+                " COALESCE(SUM(paid_at IS NOT NULL AND status != 'removed'),0) paid,"
                 " COALESCE(SUM(status='rejected'),0) rejected,"
                 " COALESCE(SUM(status='expired'),0) expired,"
-                " COALESCE(SUM(CASE WHEN paid_at IS NOT NULL THEN price END),0) revenue"
+                " COALESCE(SUM(CASE WHEN paid_at IS NOT NULL AND status != 'removed' THEN price END),0) revenue"
                 " FROM orders WHERE created_at >= ?", (since,))
             r["visitors"] = _one("SELECT COUNT(DISTINCT vid) c FROM visitors WHERE day >= ?", (days[k],))["c"]
             out[k] = r
@@ -374,3 +374,27 @@ def stats(now=None) -> dict:
     out["words"] = {"avg_seconds": w["avg_s"], "max_seconds": w["max_s"], "top": top, "total": state()["total_words"],
                     "next_price": next_price()}
     return out
+
+
+def remove_current_word(expected_id=None):
+    """Откат последней покупки: слово снимается с сайта, предыдущее возвращается на главную,
+    цена замены становится прежней. Возвращает (удалённое слово, вернувшееся слово или None)."""
+    with _lock:
+        cur = current_word()
+        if not cur:
+            raise OrderError("На сайте сейчас нет слова")
+        if expected_id is not None and cur["id"] != expected_id:
+            raise OrderError("Слово уже сменилось, смотри актуальное на сайте")
+        if slot_lock():
+            raise OrderError("Сейчас идёт оплата другой заявки: подожди, пока она закончится")
+        order = _one("SELECT * FROM orders WHERE status='live' AND word=? AND paid_at=?", (cur["text"], cur["started_at"]))
+        _conn.execute("DELETE FROM words WHERE id=?", (cur["id"],))
+        prev = _one("SELECT * FROM words ORDER BY id DESC LIMIT 1")
+        if prev:
+            _conn.execute("UPDATE words SET ended_at=NULL WHERE id=?", (prev["id"],))
+        _conn.execute("UPDATE sqlite_sequence SET seq=(SELECT COALESCE(MAX(id),0) FROM words) WHERE name='words'")
+        if order:
+            _conn.execute("UPDATE orders SET status='removed', logo=NULL WHERE id=?", (order["id"],))
+        _conn.commit()
+        images.delete_logo(cur.get("logo"))
+        return cur, prev

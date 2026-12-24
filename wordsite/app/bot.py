@@ -190,6 +190,39 @@ async def on_stats(m: Message):
     await m.reply(stats_text(st))
 
 
+@dp.message(Command("removelast"))
+async def on_removelast(m: Message):
+    """Откат последней покупки (например, забыли логотип). Только в группе модерации, с подтверждением."""
+    if m.chat.id != config.MOD_CHAT_ID:
+        return
+    cur = service.current_word()
+    if not cur:
+        return await m.reply("На сайте сейчас нет слова.")
+    with_prev = service._one("SELECT * FROM words WHERE id < ? ORDER BY id DESC LIMIT 1", (cur["id"],))
+    back = (f"На главную вернётся «{_e(with_prev['text'])}», цена замены станет {fmt.price(cur['price'])} €."
+            if with_prev else f"Главная опустеет, цена вернётся к {fmt.price(cur['price'])} €.")
+    await m.reply(
+        f"⚠️ <b>Убрать с сайта слово «{_e(cur['text'])}»</b> ({fmt.price(cur['price'])} €)?\n{back}\n"
+        "Деньги клиенту возвращаешь сам. Пост в канале удали вручную.",
+        reply_markup=kb([("🗑 Да, убрать", f"rmlast:yes:{cur['id']}"), ("Отмена", "rmlast:no:0")]))
+
+
+@dp.callback_query(F.data.startswith("rmlast:"))
+async def on_removelast_confirm(cb: CallbackQuery):
+    if not _allowed(cb):
+        return await cb.answer("Не здесь", show_alert=True)
+    _, action, wid = cb.data.split(":")
+    if action != "yes":
+        return await _done(cb, "Отменено, ничего не удалено.")
+    try:
+        cur, prev = service.remove_current_word(int(wid))
+    except service.OrderError as e:
+        return await cb.answer(str(e), show_alert=True)
+    tail = f" На главной снова «{_e(prev['text'])}»." if prev else " Главная пуста."
+    await _done(cb, f"🗑 Слово «{_e(cur['text'])}» убрано с сайта.{tail} Цена замены: {fmt.price(service.next_price())} € "
+                    f"({_e(cb.from_user.full_name)})")
+
+
 @dp.message(Command("backup"))
 async def on_backup(m: Message):
     """Копия данных: присылает zip с базой и логотипами в группу модерации."""
